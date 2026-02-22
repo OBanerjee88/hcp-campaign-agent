@@ -1,0 +1,237 @@
+version: "3.9"
+
+# =============================================================================
+# HCP Campaign Agent — Local Development Stack
+# Usage: docker compose up -d
+# All services start with health checks. API available at http://localhost:8000
+# Frontend available at http://localhost:3000
+# =============================================================================
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: hcp_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hcp_agent}
+      POSTGRES_USER: ${POSTGRES_USER:-hcp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hcp_dev_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hcp_user} -d ${POSTGRES_DB:-hcp_agent}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+
+  # ── Redis ───────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: hcp_redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD:-hcp_redis_dev}
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-hcp_redis_dev}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+
+  # ── MinIO (S3-compatible object storage) ────────────────────────────────────
+  minio:
+    image: minio/minio:latest
+    container_name: hcp_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-hcp_minio_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-hcp_minio_dev_password}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  # ── ChromaDB (vector store for RAG) ─────────────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: hcp_chromadb
+    restart: unless-stopped
+    environment:
+      CHROMA_SERVER_AUTH_CREDENTIALS: ${CHROMA_AUTH_TOKEN:-hcp_chroma_dev}
+      CHROMA_SERVER_AUTH_CREDENTIALS_PROVIDER: chromadb.auth.token.TokenConfigServerAuthCredentialsProvider
+      CHROMA_SERVER_AUTH_PROVIDER: chromadb.auth.token.TokenAuthServerProvider
+    volumes:
+      - chroma_data:/chroma/chroma
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  # ── Mailpit (email sandbox — replaces Mailtrap locally) ─────────────────────
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: hcp_mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI
+    logging: *default-logging
+
+  # ── FastAPI Backend ──────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: hcp_backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hcp_user}:${POSTGRES_PASSWORD:-hcp_dev_password}@postgres:5432/${POSTGRES_DB:-hcp_agent}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-hcp_redis_dev}@redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      CHROMADB_HOST: chromadb
+      CHROMADB_PORT: 8001
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+    volumes:
+      - ./backend:/app
+      - backend_venv:/app/.venv
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    logging: *default-logging
+
+  # ── Celery Worker (agent task queue) ────────────────────────────────────────
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: hcp_worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hcp_user}:${POSTGRES_PASSWORD:-hcp_dev_password}@postgres:5432/${POSTGRES_DB:-hcp_agent}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-hcp_redis_dev}@redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      CHROMADB_HOST: chromadb
+      CHROMADB_PORT: 8001
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+    volumes:
+      - ./backend:/app
+      - backend_venv:/app/.venv
+    depends_on:
+      - backend
+    command: celery -A app.workers.celery_app worker --loglevel=info --queues=agents,deployments,analytics
+    logging: *default-logging
+
+  # ── Celery Beat (scheduled tasks — consent expiry, analytics) ───────────────
+  scheduler:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: hcp_scheduler
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hcp_user}:${POSTGRES_PASSWORD:-hcp_dev_password}@postgres:5432/${POSTGRES_DB:-hcp_agent}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-hcp_redis_dev}@redis:6379/0
+    volumes:
+      - ./backend:/app
+      - backend_venv:/app/.venv
+    depends_on:
+      - worker
+    command: celery -A app.workers.celery_app beat --loglevel=info --scheduler celery.schedulers:DatabaseScheduler
+    logging: *default-logging
+
+  # ── Next.js Frontend ─────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    container_name: hcp_frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev_nextauth_secret_change_in_production}
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: npm run dev
+    logging: *default-logging
+
+  # ── Nginx (reverse proxy for unified local URL) ──────────────────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: hcp_nginx
+    restart: unless-stopped
+    volumes:
+      - ./infra/docker/nginx.dev.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+      - frontend
+    logging: *default-logging
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  chroma_data:
+  backend_venv:
+  frontend_node_modules:
+
+networks:
+  default:
+    name: hcp_network

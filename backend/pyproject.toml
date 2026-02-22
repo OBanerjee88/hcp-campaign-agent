@@ -1,0 +1,124 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hcp-campaign-agent"
+version = "1.0.0"
+description = "Autonomous multi-channel HCP marketing campaign platform"
+requires-python = ">=3.12"
+
+dependencies = [
+    # ── Web Framework ──────────────────────────────────────────────────────────
+    "fastapi==0.115.0",
+    "uvicorn[standard]==0.30.6",
+    "python-multipart==0.0.12",
+    "httpx==0.27.2",
+
+    # ── Database ───────────────────────────────────────────────────────────────
+    "sqlalchemy[asyncio]==2.0.36",
+    "asyncpg==0.29.0",
+    "alembic==1.13.3",
+    "psycopg2-binary==2.9.10",
+
+    # ── Redis / Task Queue ─────────────────────────────────────────────────────
+    "redis[hiredis]==5.1.1",
+    "celery[redis]==5.4.0",
+    "kombu==5.3.7",
+
+    # ── Validation & Serialisation ─────────────────────────────────────────────
+    "pydantic==2.9.2",
+    "pydantic-settings==2.6.0",
+    "pydantic[email]==2.9.2",
+
+    # ── Authentication & Security ──────────────────────────────────────────────
+    "python-jose[cryptography]==3.3.0",
+    "passlib[bcrypt]==1.7.4",
+    "cryptography==43.0.3",
+
+    # ── AI & LLM ──────────────────────────────────────────────────────────────
+    "anthropic==0.39.0",
+    "openai==1.54.4",
+    "langgraph==0.2.45",
+    "langchain==0.3.7",
+    "langchain-anthropic==0.3.0",
+    "langchain-openai==0.2.7",
+    "langchain-community==0.3.7",
+    "langsmith==0.1.140",
+
+    # ── RAG & Vector Store ─────────────────────────────────────────────────────
+    "chromadb==0.5.18",
+    "llama-index==0.11.22",
+    "sentence-transformers==3.3.1",
+    "tiktoken==0.8.0",
+
+    # ── Object Storage ─────────────────────────────────────────────────────────
+    "boto3==1.35.63",
+    "minio==7.2.11",
+
+    # ── Email ──────────────────────────────────────────────────────────────────
+    "aiosmtplib==3.0.2",
+    "jinja2==3.1.4",
+    "premailer==3.10.0",
+    "sendgrid==6.11.0",
+
+    # ── Data Processing ────────────────────────────────────────────────────────
+    "pandas==2.2.3",
+    "openpyxl==3.1.5",
+    "pillow==11.0.0",
+    "python-magic==0.4.27",
+    "aiofiles==24.1.0",
+
+    # ── HTTP / Scraping ────────────────────────────────────────────────────────
+    "httpx==0.27.2",
+    "aiohttp==3.10.10",
+    "tenacity==9.0.0",
+
+    # ── Monitoring ────────────────────────────────────────────────────────────
+    "sentry-sdk[fastapi]==2.18.0",
+    "prometheus-fastapi-instrumentator==7.0.0",
+    "structlog==24.4.0",
+
+    # ── Utilities ─────────────────────────────────────────────────────────────
+    "python-dateutil==2.9.0",
+    "pytz==2024.2",
+    "uuid7==0.1.0",
+    "shortuuid==1.0.13",
+    "python-slugify==8.0.4",
+    "bleach==6.2.0",
+    "arrow==1.3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.3",
+    "pytest-asyncio==0.24.0",
+    "pytest-cov==6.0.0",
+    "pytest-mock==3.14.0",
+    "httpx==0.27.2",
+    "factory-boy==3.3.1",
+    "faker==30.8.1",
+    "ruff==0.7.4",
+    "mypy==1.13.0",
+    "pre-commit==4.0.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "--cov=app --cov-report=term-missing --cov-fail-under=80"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "PTH", "RUF"]
+ignore = ["E501", "B008"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
